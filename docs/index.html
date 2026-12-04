@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HM·SciBI — Scientific Business Intelligence • Gestão de Pós-Graduação (BIONORTE &amp; PPGAD / UFT)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <link rel="stylesheet" href="./assets/styles.css" />
+</head>
+<body>
+  <!-- Tela de carregamento -->
+  <div id="loading-screen" class="min-h-screen flex flex-col items-center justify-center p-6">
+    <div class="w-12 h-12 border-4 border-slate-200 border-t-emerald-600 rounded-full animate-spin mb-4"></div>
+    <div class="font-bold text-slate-800 text-lg">Carregando HM·SciBI...</div>
+    <p class="text-xs text-slate-500 mt-1">Base oficial Dados Abertos CAPES + OpenAlex Tempo Real (2025–2026)</p>
+  </div>
+
+  <!-- Aplicacao Principal -->
+  <div id="app-shell" class="hidden min-h-screen flex flex-col">
+    <!-- Top Header Executivo -->
+    <header class="brand-gradient text-white shadow-md">
+      <div class="max-w-[1440px] mx-auto px-4 sm:px-6 py-4">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <span class="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-extrabold text-sm tracking-tight">HM</span>
+              <div>
+                <h1 class="text-lg sm:text-xl font-extrabold tracking-tight leading-tight">
+                  HM·SciBI <span class="text-emerald-300 font-semibold text-sm">• Scientific Business Intelligence &amp; Gestão PPG</span>
+                </h1>
+                <p id="meta-updated" class="text-xs text-slate-300 mt-0.5">Carregando metadados...</p>
+              </div>
+            </div>
+            <div id="focus-lines-chips" class="flex flex-wrap gap-1.5 mt-3"></div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btn-open-lattes" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold transition">
+              <span>📂 Importar XML Lattes (2025–26)</span>
+            </button>
+            <button id="btn-open-weights" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold transition">
+              <span>⚖️ Simular Pesos CAPES</span>
+            </button>
+            <a href="./data/Dossie_Tecnico_HM_SciBI_UFT.pdf" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-300/40 text-amber-100 text-xs font-semibold transition">
+              <span>📄 Dossiê PDF</span>
+            </a>
+            <button id="btn-export-csv" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow transition">
+              <span>⬇ CSV</span>
+            </button>
+            <button id="btn-export-xlsx" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow transition">
+              <span>📊 Exportar Excel (.xlsx)</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Barra de Filtros Cruzados & Presets -->
+    <section class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+      <div class="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 space-y-2.5">
+        <!-- Presets 1-Clique -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">Visão da Coordenação:</span>
+            <button class="preset-btn active" data-preset="coordenados-uft">🎯 Todos Coordenados (UFT: BIONORTE + PPGAD)</button>
+            <button class="preset-btn" data-preset="coord-horllys">🧬 Coord. Prof. Horllys (BIONORTE-UFT)</button>
+            <button class="preset-btn" data-preset="coord-solange">🌱 Coord. Profa. Solange (PPGAD Bioenergia)</button>
+            <button class="preset-btn" data-preset="tempo-real-uft">⚡ Tempo Real 2025–2026 (UFT)</button>
+            <button class="preset-btn" data-preset="softwares-patentes-uft">💻 Softwares &amp; Patentes (UFT)</button>
+            <button class="preset-btn" data-preset="todos">🌐 Rede Completa (Benchmarking)</button>
+          </div>
+          <button id="btn-reset-filters" class="text-xs font-semibold text-slate-500 hover:text-slate-900 underline">
+            Restaurar padrão
+          </button>
+        </div>
+
+        <!-- Seletores Granulares -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-2">
+          <select id="filter-programa" class="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium focus:outline-none focus:border-emerald-600 xl:col-span-2"></select>
+          <select id="filter-linha" class="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium focus:outline-none focus:border-emerald-600 xl:col-span-2"></select>
+          <select id="filter-docente" class="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium focus:outline-none focus:border-emerald-600"></select>
+          <select id="filter-periodo" class="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium focus:outline-none focus:border-emerald-600">
+            <option value="ALL">Todos Anos (2021–2026)</option>
+            <option value="2025-2026">⚡ Ciclo 2025–2026 (Tempo Real)</option>
+            <option value="2021-2024">Quadriênio CAPES (2021–2024)</option>
+            <option value="2026">2026</option>
+            <option value="2025">2025</option>
+            <option value="2024">2024</option>
+            <option value="2023">2023</option>
+            <option value="2022">2022</option>
+            <option value="2021">2021</option>
+          </select>
+          <select id="filter-subtipo" class="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium focus:outline-none focus:border-emerald-600">
+            <option value="ALL">Todos os Tipos</option>
+            <option value="ARTIGO">Artigos em Periódicos</option>
+            <option value="PTT_SW_PAT">Softwares + Patentes</option>
+            <option value="SOFTWARE">Somente Softwares (DEAPLI)</option>
+            <option value="PATENTE">Somente Patentes</option>
+            <option value="LIVRO">Livros / Capítulos</option>
+            <option value="ANAIS">Trabalhos em Anais</option>
+            <option value="TECNICA_GERAL">Toda Produção Técnica (PTT)</option>
+          </select>
+          <div class="flex gap-1.5">
+            <select id="filter-polo" class="w-1/2 text-xs border border-slate-300 rounded-lg px-2 py-2 bg-white font-medium focus:outline-none focus:border-emerald-600"></select>
+            <select id="filter-fonte" class="w-1/2 text-xs border border-slate-300 rounded-lg px-2 py-2 bg-white font-medium focus:outline-none focus:border-emerald-600">
+              <option value="ALL">Fontes</option>
+              <option value="CAPES_OFICIAL">CAPES Oficial</option>
+              <option value="OPENALEX_TEMPO_REAL">OpenAlex 25–26</option>
+              <option value="LATTES_XML_LOCAL">Lattes Local</option>
+              <option value="INPI_RPI">INPI RPI</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Busca + Resumo do Filtro Ativo -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="relative flex-1 max-w-xl">
+            <input id="filter-busca" type="search" placeholder="Buscar por título, periódico, projeto, docente, DOI ou código de registro INPI..."
+              class="w-full text-xs border border-slate-300 rounded-lg pl-3 pr-3 py-1.5 bg-slate-50 focus:bg-white focus:outline-none focus:border-emerald-600" />
+          </div>
+          <div class="text-[11px] text-slate-500">
+            <span class="font-semibold text-slate-700">Recorte ativo:</span>
+            <span id="active-filter-summary"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Conteudo Principal -->
+    <main class="max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex-1 space-y-5">
+      <!-- KPI Strip -->
+      <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div class="kpi-card">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Produções Totais</div>
+          <div id="kpi-total" class="text-2xl font-extrabold text-slate-900 mt-1">0</div>
+          <div id="kpi-total-sub" class="text-[11px] text-slate-500 mt-1">—</div>
+        </div>
+        <div class="kpi-card border-l-4 border-l-emerald-600">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Pontuação CAPES</div>
+          <div id="kpi-pontos" class="text-2xl font-extrabold text-emerald-700 mt-1">0</div>
+          <div id="kpi-pontos-sub" class="text-[11px] text-slate-500 mt-1">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Artigos em Periódicos</div>
+          <div id="kpi-artigos" class="text-2xl font-extrabold text-slate-900 mt-1">0</div>
+          <div id="kpi-artigos-sub" class="text-[11px] text-slate-500 mt-1">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-cyan-700">Softwares &amp; Patentes</div>
+          <div id="kpi-ptt" class="text-2xl font-extrabold text-cyan-800 mt-1">0</div>
+          <div id="kpi-ptt-sub" class="text-[11px] text-slate-500 mt-1">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-indigo-700">Coautoria Discente</div>
+          <div id="kpi-discente" class="text-2xl font-extrabold text-indigo-800 mt-1">0%</div>
+          <div id="kpi-discente-sub" class="text-[11px] text-slate-500 mt-1">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Linhas / Docentes</div>
+          <div id="kpi-linhas" class="text-2xl font-extrabold text-slate-900 mt-1">0 / 0</div>
+          <div id="kpi-linhas-sub" class="text-[11px] text-slate-500 mt-1">—</div>
+        </div>
+      </div>
+
+      <!-- Abas Analiticas -->
+      <div class="panel-card overflow-hidden">
+        <div class="border-b border-slate-200 px-4 flex overflow-x-auto gap-1 bg-slate-50/70">
+          <button class="tab-btn active" data-tab="visao-geral">📊 Painel BI &amp; Linhas</button>
+          <button class="tab-btn" data-tab="docentes">👩‍🏫 Pessoas Coordenadas (Docentes)</button>
+          <button class="tab-btn" data-tab="ptt">💻 Softwares, Patentes &amp; PTT</button>
+          <button class="tab-btn" data-tab="catalogo">📑 Base Completa &amp; Auditoria</button>
+        </div>
+
+        <!-- ABA 1: Painel BI & Linhas de Pesquisa -->
+        <div id="panel-visao-geral" class="tab-panel p-4 sm:p-5 space-y-5">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div class="border border-slate-200 rounded-xl p-4">
+              <div class="flex items-center justify-between mb-1">
+                <h2 class="text-sm font-bold text-slate-800">Evolução Temporal (2021–2026) &amp; Pontuação CAPES</h2>
+                <span class="text-[11px] text-slate-400">Clique na barra para filtrar o ano</span>
+              </div>
+              <div id="chart-timeline" class="chart-box"></div>
+            </div>
+
+            <div class="border border-slate-200 rounded-xl p-4">
+              <div class="flex items-center justify-between mb-1">
+                <h2 class="text-sm font-bold text-slate-800">Pontuação CAPES por Linha de Pesquisa</h2>
+                <span class="text-[11px] text-slate-400">★ = Linhas de Horllys/Solange • Clique p/ filtrar</span>
+              </div>
+              <div id="chart-lines" class="chart-box"></div>
+            </div>
+
+            <div class="border border-slate-200 rounded-xl p-4">
+              <div class="flex items-center justify-between mb-1">
+                <h2 class="text-sm font-bold text-slate-800">Artigos por Estrato Estimado (CAPES Proc. 1 • A1–A8)</h2>
+                <span class="text-[11px] text-slate-400">Métricas abertas OpenAlex</span>
+              </div>
+              <div id="chart-estrato" class="chart-box"></div>
+            </div>
+
+            <div class="border border-slate-200 rounded-xl p-4">
+              <div class="flex items-center justify-between mb-1">
+                <h2 class="text-sm font-bold text-slate-800">Benchmarking Docente vs. Média do Recorte</h2>
+                <span class="text-[11px] text-slate-400">Top 15 • Clique no docente para detalhar</span>
+              </div>
+              <div id="chart-docentes" class="chart-box"></div>
+            </div>
+          </div>
+
+          <!-- Tabela Executiva das Linhas de Pesquisa -->
+          <div class="border border-slate-200 rounded-xl overflow-hidden">
+            <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <h3 class="text-sm font-bold text-slate-800">Indicadores Consolidados por Linha de Pesquisa</h3>
+              <span class="text-xs text-slate-500">Clique em uma linha para filtrar todo o painel</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full data-table text-left">
+                <thead>
+                  <tr>
+                    <th class="px-3 py-2.5">Programa</th>
+                    <th class="px-3 py-2.5">Linha de Pesquisa</th>
+                    <th class="px-3 py-2.5 text-right">Projetos</th>
+                    <th class="px-3 py-2.5 text-right">Total</th>
+                    <th class="px-3 py-2.5 text-right">Artigos</th>
+                    <th class="px-3 py-2.5 text-right">Softwares</th>
+                    <th class="px-3 py-2.5 text-right">Patentes</th>
+                    <th class="px-3 py-2.5 text-right">2025–26</th>
+                    <th class="px-3 py-2.5 text-right">c/ Discente</th>
+                    <th class="px-3 py-2.5 text-right">Pontos CAPES</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-linhas"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- ABA 2: Desempenho Docente -->
+        <div id="panel-docentes" class="tab-panel hidden p-4 sm:p-5">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-slate-800">Pessoas Coordenadas — Ranking &amp; Monitoramento Docente</h2>
+              <p class="text-xs text-slate-500">Inclui todos os docentes vinculados (inclusive alertas de 0 produções no período selecionado). Clique em qualquer docente para ver todas as suas publicações e softwares.</p>
+            </div>
+          </div>
+          <div class="overflow-x-auto border border-slate-200 rounded-xl max-h-[620px]">
+            <table class="w-full data-table text-left">
+              <thead>
+                <tr>
+                  <th class="px-3 py-2.5">Docente / Vínculo / ORCID</th>
+                  <th class="px-3 py-2.5">Programa</th>
+                  <th class="px-3 py-2.5">Polo</th>
+                  <th class="px-3 py-2.5">Linhas de Pesquisa</th>
+                  <th class="px-3 py-2.5 text-right">Total</th>
+                  <th class="px-3 py-2.5 text-right">Artigos</th>
+                  <th class="px-3 py-2.5 text-right">Softwares</th>
+                  <th class="px-3 py-2.5 text-right">Patentes</th>
+                  <th class="px-3 py-2.5 text-right">2025–26</th>
+                  <th class="px-3 py-2.5 text-right">Pontos / Média</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-docentes"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ABA 3: Softwares, Patentes e PTT -->
+        <div id="panel-ptt" class="tab-panel hidden p-4 sm:p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-slate-800">Registros de Software (DEAPLI), Patentes &amp; Produção Técnica</h2>
+              <p class="text-xs text-slate-500">Rastreabilidade completa de códigos de registro, inovação, complexidade e transferência tecnológica.</p>
+            </div>
+            <div id="ptt-summary-bar" class="flex flex-wrap gap-1.5"></div>
+          </div>
+          <div class="overflow-x-auto border border-slate-200 rounded-xl max-h-[620px]">
+            <table class="w-full data-table text-left">
+              <thead>
+                <tr>
+                  <th class="px-3 py-2.5">Ano</th>
+                  <th class="px-3 py-2.5">Tipo / PPG</th>
+                  <th class="px-3 py-2.5">Título &amp; Linha de Pesquisa</th>
+                  <th class="px-3 py-2.5">Docentes / Autores</th>
+                  <th class="px-3 py-2.5">Registro / Código</th>
+                  <th class="px-3 py-2.5">Atributos PTT</th>
+                  <th class="px-3 py-2.5">Fonte</th>
+                  <th class="px-3 py-2.5 text-right">Pontos</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-ptt"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ABA 4: Catalogo Completo -->
+        <div id="panel-catalogo" class="tab-panel hidden p-4 sm:p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span id="catalog-count" class="text-xs font-semibold text-slate-600"></span>
+            <div class="flex items-center gap-2">
+              <button id="btn-prev-page" class="px-3 py-1 rounded border border-slate-300 text-xs font-semibold hover:bg-slate-100 disabled:opacity-40">← Anterior</button>
+              <span id="page-indicator" class="text-xs font-bold text-slate-700"></span>
+              <button id="btn-next-page" class="px-3 py-1 rounded border border-slate-300 text-xs font-semibold hover:bg-slate-100 disabled:opacity-40">Próxima →</button>
+            </div>
+          </div>
+          <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full data-table text-left">
+              <thead>
+                <tr>
+                  <th class="px-3 py-2.5">Ano</th>
+                  <th class="px-3 py-2.5">Título / Veículo / DOI</th>
+                  <th class="px-3 py-2.5">Programa &amp; Linha</th>
+                  <th class="px-3 py-2.5">Docentes</th>
+                  <th class="px-3 py-2.5">Subtipo</th>
+                  <th class="px-3 py-2.5 text-center">Estrato</th>
+                  <th class="px-3 py-2.5">Fonte</th>
+                  <th class="px-3 py-2.5 text-right">Pontos</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-catalog"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Nota Metodologica Transparente -->
+      <footer class="text-xs text-slate-500 bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row justify-between gap-3">
+        <div>
+          <strong class="text-slate-700">Nota Metodológica &amp; Transparência de Dados:</strong>
+          Os registros de <b>2021–2024</b> são extraídos integralmente em streaming dos arquivos CSV oficiais do portal
+          <a href="https://dadosabertos.capes.gov.br/dataset/" target="_blank" class="text-sky-700 underline">Dados Abertos CAPES</a>
+          (contornando o limite de 3.000 linhas da API DataStore). Como o ciclo <b>2025–2026</b> ainda não foi publicado pela CAPES, as publicações recentes são capturadas em tempo real via <b>OpenAlex/ORCID</b> (fonte aberta adotada no Procedimento 1 CAPES 2025–2028) e podem ser complementadas localmente via <b>XML Lattes</b> (softwares, patentes e livros sem DOI) sem envio de dados a terceiros.
+        </div>
+        <div class="whitespace-nowrap font-semibold text-slate-600">
+          HM·SciBI • 100% Gratuito • Open Source • GitHub Pages + Actions
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- MODAL: Simulador de Pesos CAPES -->
+  <div id="modal-weights" class="modal-backdrop hidden">
+    <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base">⚖️ Simulador de Pontuação CAPES (Tempo Real)</h3>
+          <p class="text-xs text-slate-300">Ajuste os pesos conforme o Documento de Área (Biotecnologia ou Ciências Agrárias I).</p>
+        </div>
+        <button id="btn-close-weights" class="text-slate-300 hover:text-white text-xl font-bold px-2">&times;</button>
+      </div>
+      <div id="weights-grid" class="p-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[65vh] overflow-y-auto"></div>
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+        <button id="btn-reset-weights" class="text-xs font-semibold text-slate-600 hover:text-slate-900 underline">Restaurar pesos padrão</button>
+        <button id="btn-apply-weights" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">
+          Aplicar e Recalcular Painel
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Importador Local XML Lattes -->
+  <div id="modal-lattes" class="modal-backdrop hidden">
+    <div class="bg-white rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base">📂 Importar XML do Currículo Lattes (100% Local)</h3>
+          <p class="text-xs text-slate-300">Processado exclusivamente no seu navegador (LGPD) — ideal para Softwares, Patentes e Livros de 2025–2026.</p>
+        </div>
+        <button id="btn-close-lattes" class="text-slate-300 hover:text-white text-xl font-bold px-2">&times;</button>
+      </div>
+      <div class="p-5 space-y-3 text-sm">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Programa de destino</label>
+          <select id="lattes-programa" class="w-full text-xs border border-slate-300 rounded-lg px-3 py-2"></select>
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Linha de Pesquisa vinculada</label>
+          <select id="lattes-linha" class="w-full text-xs border border-slate-300 rounded-lg px-3 py-2"></select>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Importar a partir do ano</label>
+            <input id="lattes-min-year" type="number" value="2025" min="2021" max="2026" class="w-full text-xs border border-slate-300 rounded-lg px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Arquivo(s) .xml do Lattes</label>
+            <input id="lattes-file-input" type="file" accept=".xml" multiple class="w-full text-xs border border-slate-300 rounded-lg px-2 py-1.5 bg-slate-50" />
+          </div>
+        </div>
+        <div id="lattes-status" class="text-xs pt-1"></div>
+      </div>
+      <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end">
+        <button id="btn-process-lattes" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">
+          Processar e Unificar no Painel
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Detalhe de Producao -->
+  <div id="modal-detail" class="modal-backdrop hidden">
+    <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 bg-slate-900 text-white flex items-start justify-between gap-3">
+        <h3 id="detail-title" class="font-bold text-sm sm:text-base leading-snug"></h3>
+        <button id="btn-close-detail" class="text-slate-300 hover:text-white text-xl font-bold px-2">&times;</button>
+      </div>
+      <div id="detail-body" class="p-5 max-h-[70vh] overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./assets/app.js"></script>
+</body>
+</html>

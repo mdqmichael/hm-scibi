@@ -1,0 +1,81 @@
+{
+  "project_name": "HM·SciBI — Scientific Business Intelligence (CAPES / UFT)",
+  "institution_focus": {
+    "sigla": "UFT",
+    "nome": "Universidade Federal do Tocantins",
+    "inpi_terms": [
+      "Universidade Federal do Tocantins",
+      "Fundacao Universidade Federal do Tocantins",
+      "UFT"
+    ]
+  },
+  "programs": [
+    {
+      "code": "12001015038P1",
+      "short_name": "PPG-BIONORTE",
+      "display_name": "Biodiversidade e Biotecnologia — Rede BIONORTE",
+      "ies_sede": "UFPA",
+      "polo_foco": "UFT",
+      "area_avaliacao": "BIOTECNOLOGIA",
+      "nota_capes": "5",
+      "modalidade": "ACADÊMICO",
+      "coordenador_ou_referencia": "Prof. Dr. Horllys Gomes Barreto"
+    },
+    {
+      "code": "16003012005P0",
+      "short_name": "PPGAD (Bioenergia / Agroenergia Digital)",
+      "display_name": "Agroenergia Digital (PPGAD / Mestrado em Bioenergia)",
+      "ies_sede": "UFT",
+      "polo_foco": "UFT",
+      "area_avaliacao": "CIÊNCIAS AGRÁRIAS I",
+      "nota_capes": "3",
+      "modalidade": "ACADÊMICO",
+      "coordenador_ou_referencia": "Profa. Dra. Solange Aparecida Ságio"
+    }
+  ],
+  "focus_docentes": [
+    {
+      "id_pessoa": "62798",
+      "name": "HORLLYS GOMES BARRETO",
+      "display_name": "Prof. Dr. Horllys Gomes Barreto",
+      "orcid": "0000-0001-7236-6296",
+      "openalex_id": "A5014806144",
+      "programs": ["12001015038P1", "16003012005P0"],
+      "role_label": "Docente Permanente (BIONORTE & PPGAD)"
+    },
+    {
+      "id_pessoa": "171333",
+      "name": "SOLANGE APARECIDA SAGIO",
+      "display_name": "Profa. Dra. Solange Aparecida Ságio",
+      "orcid": "0000-0002-9329-4516",
+      "openalex_id": "A5061913851",
+      "programs": ["16003012005P0"],
+      "role_label": "Docente Permanente / Coordenação (PPGAD)"
+    }
+  ],
+  "openalex": {
+    "realtime_years": [2025, 2026],
+    "enrich_all_uft_docentes": true,
+    "enrich_journal_issns": true,
+    "max_issns_per_run": 250
+  },
+  "capes_weights": {
+    "A1": 100.0,
+    "A2": 85.0,
+    "A3": 70.0,
+    "A4": 55.0,
+    "A5": 40.0,
+    "A6": 30.0,
+    "A7": 20.0,
+    "A8": 10.0,
+    "ARTIGO_SEM_ESTRATO": 15.0,
+    "SOFTWARE_REGISTRADO": 70.0,
+    "SOFTWARE_SEM_REGISTRO": 35.0,
+    "PATENTE": 90.0,
+    "LIVRO": 60.0,
+    "ANAIS": 15.0,
+    "TECNICA_OUTRA": 25.0,
+    "ARTISTICA": 20.0,
+    "BONUS_COAUTORIA_DISCENTE": 10.0
+  }
+}

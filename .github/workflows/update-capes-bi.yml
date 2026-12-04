@@ -1,0 +1,51 @@
+name: HM·SciBI — Atualizar Dados CAPES + OpenAlex e Publicar BI
+
+on:
+  schedule:
+    # Executa automaticamente todo domingo as 06:00 UTC (03:00 BRT) — 100% gratuito no GitHub Actions
+    - cron: "0 6 * * 0"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "config/programs.json"
+      - "etl/**"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build-and-update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar dependencias Python
+        run: pip install -r requirements.txt
+
+      - name: Executar ETL (CAPES Dados Abertos + OpenAlex 2025-2026 + INPI)
+        env:
+          # Opcional: cadastre OPENALEX_API_KEY gratuita em Settings > Secrets > Actions
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+        run: python etl/build_dataset.py
+
+      - name: Commit automatico dos dados e relatorios atualizados
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data/ppg_bi_data.json exports/relatorio_ppg_capes.xlsx exports/producoes_capes.csv
+          if git diff --staged --quiet; then
+            echo "Nenhuma alteracao nos dados."
+          else
+            git commit -m "chore(data): atualizacao automatica CAPES + OpenAlex ($(date -u +'%Y-%m-%d'))"
+            git push
+          fi

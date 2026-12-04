@@ -1,0 +1,9 @@
+Pasta opcional para arquivos XML da Revista da Propriedade Industrial (RPI / INPI) — Secao VII (Programas de Computador) e Patentes.
+
+Como usar (100% gratuito):
+1. Acesse https://www.gov.br/inpi/pt-br/acesso-a-informacao/regras-e-servicos/revista-da-propriedade-industrial-rpi
+2. Baixe o arquivo XML da Secao VII (Programas de Computador) das edicoes desejadas de 2025/2026.
+3. Extraia o(s) arquivo(s) .xml dentro desta pasta (`data_inpi/`).
+4. Execute `python etl/build_dataset.py` (ou `atualizar_dados.bat`).
+
+O ETL cruzara automaticamente os titulares (UFT) e criadores (docentes do BIONORTE e PPGAD) e incorporara os registros de software ao painel BI e aos relatorios Excel/CSV.
