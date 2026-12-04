@@ -56,6 +56,7 @@ def export_reports(dataset: dict, excel_path: str, csv_path: str) -> None:
     programs = dataset.get("programs", [])
     linhas = dataset.get("linhas_pesquisa", [])
     docentes = dataset.get("docentes", [])
+    discentes = dataset.get("discentes", [])
     producoes = dataset.get("producoes", [])
 
     # 1. Resumo Gerencial
@@ -166,7 +167,40 @@ def export_reports(dataset: dict, excel_path: str, csv_path: str) -> None:
     ]
     _style_sheet(ws_doc, doc_headers, doc_rows, {1: 36, 8: 55})
 
-    # 4. Softwares e Patentes (PTT)
+    # 4. Discentes e Orientacoes
+    ws_disc = wb.create_sheet("Discentes_e_Orientacoes")
+    disc_headers = [
+        "Discente",
+        "Programa",
+        "IES / Polo",
+        "Grau",
+        "Situacao",
+        "Ultimo Ano CAPES",
+        "Data Matricula",
+        "Data Situacao",
+        "Meses p/ Titulacao",
+        "Orientador Principal",
+        "Titulo Tese / Dissertacao",
+    ]
+    disc_rows = [
+        [
+            x.get("nome"),
+            x.get("programa_short"),
+            x.get("ies_polo"),
+            x.get("grau"),
+            x.get("situacao"),
+            x.get("ano_ultimo_registro"),
+            x.get("dt_matricula") or "",
+            x.get("dt_situacao") or "",
+            x.get("meses_titulacao") if x.get("meses_titulacao") is not None else "",
+            x.get("orientador") or "",
+            x.get("titulo_tese") or "",
+        ]
+        for x in discentes
+    ]
+    _style_sheet(ws_disc, disc_headers, disc_rows, {1: 36, 10: 34, 11: 52})
+
+    # 5. Softwares e Patentes (PTT)
     ws_ptt = wb.create_sheet("Softwares_e_Patentes")
     ptt_headers = [
         "Ano",

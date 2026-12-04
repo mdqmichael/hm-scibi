@@ -1,5 +1,7 @@
 import { exportFilteredCsv, exportFilteredExcel } from "./export.js";
-import { deduplicateIncoming, parseLattesXmlFile } from "./lattes_parser.js";
+import { deduplicateIncoming, enrichRecordsWithOpenAlexIssn, parseLattesFile } from "./lattes_parser.js";
+
+const LATTES_STORAGE_KEY = "hm_scibi_lattes_local_v15";
 
 const state = {
   raw: null,
@@ -99,7 +101,7 @@ function fmtNum(n, dec = 0) {
 function getSourceBadge(fonte) {
   if (fonte === "CAPES_OFICIAL") return `<span class="badge badge-capes">CAPES Oficial</span>`;
   if (fonte === "OPENALEX_TEMPO_REAL") return `<span class="badge badge-oa">OpenAlex 2025–26</span>`;
-  if (fonte === "LATTES_XML_LOCAL") return `<span class="badge badge-lattes">Lattes XML Local</span>`;
+  if (fonte === "LATTES_XML_LOCAL" || fonte === "LATTES_HTML_LOCAL") return `<span class="badge badge-lattes">Lattes Local</span>`;
   if (fonte === "INPI_RPI") return `<span class="badge badge-inpi">INPI RPI</span>`;
   return `<span class="badge badge-capes">${esc(fonte)}</span>`;
 }
@@ -846,6 +848,79 @@ function renderDocentesTable(docentesResumo) {
   });
 }
 
+function getFilteredDiscentes() {
+  const f = state.filters;
+  const q = (f.busca || "").trim().toLowerCase();
+  return (state.raw?.discentes || []).filter((d) => {
+    if (f.programa !== "ALL" && d.cd_programa !== f.programa) return false;
+    if (f.polo !== "ALL" && (d.ies_polo || "").toUpperCase() !== f.polo.toUpperCase()) return false;
+    if (f.docente !== "ALL" && d.orientador !== f.docente) return false;
+    if (q) {
+      const hay = [d.nome, d.orientador, d.titulo_tese, d.situacao, d.grau].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderDiscentesTable() {
+  const list = getFilteredDiscentes();
+  const mat = list.filter((d) => (d.situacao || "").toUpperCase().includes("MATRICULADO"));
+  const tit = list.filter((d) => (d.situacao || "").toUpperCase().includes("TITULADO"));
+  const des = list.filter((d) => /DESLIGADO|ABANDONOU/i.test(d.situacao || ""));
+  const mesesArr = tit.map((d) => d.meses_titulacao).filter((m) => typeof m === "number" && m > 0);
+  const tmt = mesesArr.length ? (mesesArr.reduce((s, m) => s + m, 0) / mesesArr.length).toFixed(1) : "—";
+
+  const bar = document.getElementById("discentes-summary-bar");
+  if (bar) {
+    bar.innerHTML = `
+      <span class="badge badge-capes">Total: ${fmtNum(list.length)}</span>
+      <span class="badge badge-oa">Matriculados: ${fmtNum(mat.length)}</span>
+      <span class="badge badge-focus">Titulados: ${fmtNum(tit.length)}</span>
+      <span class="badge badge-pat">Deslig./Aband.: ${fmtNum(des.length)}</span>
+      <span class="badge badge-soft">⏱ TMT Médio: ${tmt} meses</span>
+    `;
+  }
+
+  const tbody = document.getElementById("tbody-discentes");
+  if (!tbody) return;
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-slate-400">Nenhum discente encontrado para os filtros selecionados.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = list
+    .slice(0, 300)
+    .map((d) => {
+      const sit = (d.situacao || "").toUpperCase();
+      const sitCls = sit.includes("TITULADO")
+        ? "bg-emerald-100 text-emerald-800"
+        : sit.includes("MATRICULADO")
+        ? "bg-sky-100 text-sky-800"
+        : "bg-amber-100 text-amber-800";
+      return `
+      <tr>
+        <td class="px-3 py-2.5">
+          <div class="font-semibold text-slate-900">${esc(d.nome)}</div>
+          <div class="text-[11px] text-slate-500">Matrícula: ${esc(d.dt_matricula || "—")}</div>
+        </td>
+        <td class="px-3 py-2.5 text-xs">
+          <div class="font-semibold text-slate-800">${esc(d.programa_short)}</div>
+          <div class="text-slate-500">${esc(d.ies_polo)}</div>
+        </td>
+        <td class="px-3 py-2.5 text-xs font-medium text-slate-700">${esc(d.grau)}</td>
+        <td class="px-3 py-2.5 text-xs">
+          <span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${sitCls}">${esc(d.situacao)}</span>
+          <div class="text-[11px] text-slate-500 mt-0.5">${d.ano_ultimo_registro}</div>
+        </td>
+        <td class="px-3 py-2.5 text-right font-bold text-slate-800">${d.meses_titulacao ? `${d.meses_titulacao} m` : "—"}</td>
+        <td class="px-3 py-2.5 text-xs text-slate-700">${esc(d.orientador || "—")}</td>
+        <td class="px-3 py-2.5 text-xs text-slate-600 max-w-xs">${esc(d.titulo_tese || "—")}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
 function renderPttTable(records) {
   const items = records.filter((r) => r.is_software || r.is_patente || (r.tipo || "").toUpperCase().includes("TÉCNICA"));
   const sw = items.filter((r) => r.is_software);
@@ -1035,6 +1110,7 @@ function renderAll() {
   renderCharts(filtered, linhasResumo, docentesResumo, avgPts);
   renderLinhasTable(linhasResumo);
   renderDocentesTable(docentesResumo);
+  renderDiscentesTable();
   renderPttTable(filtered);
   renderCatalogTable(filtered);
 
@@ -1114,6 +1190,7 @@ function bindEvents() {
       records: state._lastFiltered || [],
       linhasResumo: state._lastLinhas || [],
       docentesResumo: state._lastDocentes || [],
+      discentesResumo: getFilteredDiscentes(),
       activeFiltersLabel: getActiveFiltersDescription(),
       meta: state.raw?.meta,
     });
@@ -1140,20 +1217,43 @@ function bindEvents() {
     renderWeightsModal();
   });
 
-  // Modal Lattes XML Local
+  const updateSavedLattesInfo = () => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LATTES_STORAGE_KEY) || "[]");
+      const el = document.getElementById("lattes-saved-info");
+      if (el) {
+        el.textContent = saved.length
+          ? `💾 ${saved.length} produções importadas via Lattes estão salvas neste navegador (persistem ao recarregar).`
+          : "Nenhuma importação local salva neste navegador.";
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  // Modal Lattes XML / HTML Local
   document.getElementById("btn-open-lattes").addEventListener("click", () => {
     document.getElementById("lattes-status").textContent = "";
+    updateSavedLattesInfo();
     document.getElementById("modal-lattes").classList.remove("hidden");
   });
   document.getElementById("btn-close-lattes").addEventListener("click", () => {
     document.getElementById("modal-lattes").classList.add("hidden");
   });
   document.getElementById("lattes-programa").addEventListener("change", updateLattesLinesSelect);
+  document.getElementById("btn-clear-lattes")?.addEventListener("click", () => {
+    localStorage.removeItem(LATTES_STORAGE_KEY);
+    state.producoes = state.producoes.filter((r) => !String(r.fonte || "").startsWith("LATTES_"));
+    updateSavedLattesInfo();
+    document.getElementById("lattes-status").innerHTML = `<span class="text-slate-600 font-semibold">Importações locais removidas.</span>`;
+    refreshDependentSelects();
+    renderAll();
+  });
   document.getElementById("btn-process-lattes").addEventListener("click", async () => {
     const files = Array.from(document.getElementById("lattes-file-input").files || []);
     const statusEl = document.getElementById("lattes-status");
     if (!files.length) {
-      statusEl.textContent = "Selecione um ou mais arquivos .xml exportados da Plataforma Lattes.";
+      statusEl.textContent = "Selecione um ou mais arquivos .xml ou .html do Lattes.";
       return;
     }
     const cdPrograma = document.getElementById("lattes-programa").value;
@@ -1161,11 +1261,14 @@ function bindEvents() {
     const linhaPesquisa = document.getElementById("lattes-linha").value || "NÃO INFORMADA";
     const minYear = parseInt(document.getElementById("lattes-min-year").value || "2025", 10);
 
+    statusEl.innerHTML = `<span class="text-sky-700 font-semibold">⏳ Lendo arquivo(s) e consultando estratos A1–A8 no OpenAlex...</span>`;
     let totalParsed = 0;
     let totalAdded = 0;
+    const newlySaved = [];
+
     for (const file of files) {
       try {
-        const { records } = await parseLattesXmlFile(file, {
+        const { records } = await parseLattesFile(file, {
           cdPrograma,
           programaShort: progObj?.short_name || cdPrograma,
           linhaPesquisa,
@@ -1174,15 +1277,26 @@ function bindEvents() {
         });
         totalParsed += records.length;
         const unique = deduplicateIncoming(state.producoes, records);
+        await enrichRecordsWithOpenAlexIssn(unique);
         for (const r of unique) r.pontos_capes = computeScore(r, state.weights);
         state.producoes.unshift(...unique);
+        newlySaved.push(...unique);
         totalAdded += unique.length;
       } catch (err) {
         statusEl.textContent = `Erro em ${file.name}: ${err.message}`;
         return;
       }
     }
-    statusEl.innerHTML = `<span class="text-emerald-700 font-bold">✔ Processado localmente: ${totalParsed} produções lidas, ${totalAdded} novas adicionadas (já deduplicadas)!</span>`;
+
+    try {
+      const prev = JSON.parse(localStorage.getItem(LATTES_STORAGE_KEY) || "[]");
+      localStorage.setItem(LATTES_STORAGE_KEY, JSON.stringify([...newlySaved, ...prev]));
+    } catch {
+      // ignore quota error
+    }
+
+    updateSavedLattesInfo();
+    statusEl.innerHTML = `<span class="text-emerald-700 font-bold">✔ Sucesso: ${totalParsed} produções lidas, ${totalAdded} novas adicionadas e salvas no navegador!</span>`;
     refreshDependentSelects();
     renderAll();
   });
@@ -1209,6 +1323,18 @@ async function init() {
     state.raw = data;
     state.producoes = data.producoes || [];
     state.weights = { ...(data.meta?.capes_weights || {}) };
+
+    // Restaura producoes importadas localmente via Lattes (persistem apos F5)
+    try {
+      const savedLattes = JSON.parse(localStorage.getItem(LATTES_STORAGE_KEY) || "[]");
+      if (Array.isArray(savedLattes) && savedLattes.length) {
+        const uniqueSaved = deduplicateIncoming(state.producoes, savedLattes);
+        for (const r of uniqueSaved) r.pontos_capes = computeScore(r, state.weights);
+        state.producoes.unshift(...uniqueSaved);
+      }
+    } catch {
+      // ignore invalid storage
+    }
 
     // Header metadata
     const genDate = data.meta?.generated_at ? new Date(data.meta.generated_at).toLocaleString("pt-BR") : "";

@@ -36,7 +36,7 @@ class CapesClient:
     def _get_json(self, endpoint: str, params: Optional[dict] = None) -> dict:
         url = f"{CAPES_CKAN_BASE}/{endpoint}"
         last_err = None
-        for attempt in range(1, self.max_retries + 1):
+        for attempt in range(1, max(self.max_retries, 6) + 1):
             try:
                 with self._new_session() as sess:
                     resp = sess.get(url, params=params, timeout=self.timeout)
@@ -47,8 +47,8 @@ class CapesClient:
                     return payload["result"]
             except Exception as exc:
                 last_err = exc
-                if attempt < self.max_retries:
-                    time.sleep(2 * attempt)
+                if attempt < max(self.max_retries, 6):
+                    time.sleep(min(4 * attempt, 20))
         raise RuntimeError(f"Falha ao consultar CAPES CKAN ({url}): {last_err}")
 
     def search_packages(self, query: str = "", rows: int = 100) -> List[dict]:
@@ -94,7 +94,10 @@ class CapesClient:
         Avaliacao da Pos-Graduacao Stricto Sensu (ex: 2021-2024 hoje,
         migrando automaticamente quando a CAPES publicar 2025-2028).
         """
-        pkgs = self.search_packages(query="pos-graduacao stricto sensu", rows=100)
+        try:
+            pkgs = self.search_packages(query="pos-graduacao stricto sensu", rows=100)
+        except Exception:
+            pkgs = []
 
         def pick(match_fn: Callable[[str], bool], fallback: str) -> str:
             candidates = []
@@ -116,6 +119,10 @@ class CapesClient:
             "docentes": pick(
                 lambda t: "docentes da pós-graduação" in t,
                 "2021-a-2024-docentes-da-pos-graduacao-stricto-sensu-no-brasil",
+            ),
+            "discentes": pick(
+                lambda t: "discentes da pós-graduação" in t,
+                "2021-a-2024-discentes-da-pos-graduacao-stricto-sensu-do-brasil",
             ),
             "projetos": pick(
                 lambda t: "projetos dos programas de pós-graduação" in t

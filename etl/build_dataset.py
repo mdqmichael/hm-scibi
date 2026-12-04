@@ -42,7 +42,7 @@ if ROOT_DIR not in sys.path:
 
 from etl.capes_client import CapesClient
 from etl.excel_exporter import export_reports
-from etl.inpi_client import parse_inpi_rpi_xml_folder
+from etl.inpi_client import fetch_latest_inpi_rpi_xmls, parse_inpi_rpi_xml_folder
 from etl.openalex_client import OpenAlexClient, normalize_doi, normalize_text
 from etl.scoring import DEFAULT_WEIGHTS, compute_capes_score
 
@@ -81,13 +81,7 @@ def main() -> None:
     slugs = capes.detect_latest_cycle_slugs()
     log(f"Datasets selecionados: programas={slugs['programas']}, producao={slugs['producao']}")
 
-    # ------------------------------------------------------------------
-    # 2. PROGRAMAS + DOCENTES + PROJETOS (ano mais recente do ciclo)
-    # ------------------------------------------------------------------
-    log("2/7 Extraindo Programas, Docentes e Projetos (Linhas de Pesquisa)...")
-
     def latest_year_resource(resources: List[dict]) -> dict:
-        # Ordena por ano presente no nome (2025 > 2024 > 2023...)
         def sort_key(r: dict) -> Tuple[str, str]:
             name = r["name"]
             yrs = [y for y in ("2028", "2027", "2026", "2025", "2024", "2023", "2022", "2021") if y in name]
@@ -95,284 +89,374 @@ def main() -> None:
 
         return sorted(resources, key=sort_key, reverse=True)[0]
 
-    prog_res = latest_year_resource(capes.get_csv_resources(slugs["programas"]))
-    doc_res_all = capes.get_csv_resources(slugs["docentes"])
-    doc_res_latest = latest_year_resource(doc_res_all)
-    proj_res_latest = latest_year_resource(capes.get_csv_resources(slugs["projetos"]))
+    capes_online = True
+    try:
+        prog_res = latest_year_resource(capes.get_csv_resources(slugs["programas"]))
+    except Exception as exc:
+        if os.path.exists(OUT_JSON):
+            capes_online = False
+            log(f"AVISO: Portal CAPES indisponivel ({exc}). Usando base CAPES em cache de {OUT_JSON} e atualizando OpenAlex/INPI!")
+        else:
+            raise
 
-    capes_cycle_label = prog_res.get("package_title", "[2021 a 2024]").split("]")[0].lstrip("[")
-
-    # Programas
-    for row in capes.stream_csv_filtered(prog_res["url"], "CD_PROGRAMA_IES", target_codes):
-        cd = row["CD_PROGRAMA_IES"].strip()
-        if cd in prog_by_code:
-            prog_by_code[cd].update(
-                {
-                    "nome_capes": row.get("NM_PROGRAMA_IES") or prog_by_code[cd]["display_name"],
-                    "ies_sede": row.get("SG_ENTIDADE_ENSINO") or prog_by_code[cd].get("ies_sede"),
-                    "area_avaliacao": row.get("NM_AREA_AVALIACAO") or prog_by_code[cd].get("area_avaliacao"),
-                    "nota_capes": row.get("CD_CONCEITO_PROGRAMA") or prog_by_code[cd].get("nota_capes"),
-                    "modalidade": row.get("NM_MODALIDADE_PROGRAMA") or prog_by_code[cd].get("modalidade"),
-                    "grau": row.get("NM_GRAU_PROGRAMA") or "",
-                    "uf": row.get("SG_UF_PROGRAMA") or "",
-                    "an_base_ultima": row.get("AN_BASE") or "2024",
-                }
-            )
-
-    # Docentes (quadro mais recente)
     docentes_by_prog_person: Dict[Tuple[str, str], dict] = {}
     person_ies_map: Dict[str, str] = {}
     person_name_map: Dict[str, str] = {}
-
-    for row in capes.stream_csv_filtered(doc_res_latest["url"], "CD_PROGRAMA_IES", target_codes):
-        cd = row["CD_PROGRAMA_IES"].strip()
-        idp = (row.get("ID_PESSOA") or "").strip()
-        nm = (row.get("NM_DOCENTE") or "").strip()
-        ies = (row.get("SG_ENTIDADE_ENSINO") or "").strip()
-        if not idp or not nm:
-            continue
-        person_ies_map[idp] = ies
-        person_name_map[idp] = nm
-        key = (cd, idp)
-        docentes_by_prog_person[key] = {
-            "id_pessoa": idp,
-            "cd_programa": cd,
-            "programa_short": prog_by_code[cd]["short_name"],
-            "nome": nm,
-            "ies_polo": ies,
-            "categoria": (row.get("DS_CATEGORIA_DOCENTE") or "").strip(),
-            "regime": (row.get("DS_REGIME_TRABALHO") or "").strip(),
-            "bolsa_pq": (row.get("CD_CAT_BOLSA_PRODUTIVIDADE") or "").strip(),
-            "an_titulacao": (row.get("AN_TITULACAO") or "").strip(),
-            "ies_titulacao": (row.get("SG_IES_TITULACAO") or "").strip(),
-            "is_foco": idp in focus_ids or normalize_text(nm) in focus_names_norm,
-            "orcid": "",
-            "openalex_id": "",
-            "citacoes_openalex": 0,
-            "works_openalex": 0,
-        }
-
-    log(f"Docentes carregados ({doc_res_latest['name']}): {len(docentes_by_prog_person)} vinculos.")
-
-    # Projetos -> Contagem de projetos por Linha de Pesquisa
     projetos_por_linha: Dict[Tuple[str, str], int] = Counter()
-    for row in capes.stream_csv_filtered(proj_res_latest["url"], "CD_PROGRAMA_IES", target_codes):
-        cd = row["CD_PROGRAMA_IES"].strip()
-        lp = (row.get("NM_LINHA_PESQUISA") or "NÃO INFORMADA").strip()
-        projetos_por_linha[(cd, lp)] += 1
-
-    log(f"Linhas de pesquisa em projetos: {len(projetos_por_linha)}.")
-
-    # ------------------------------------------------------------------
-    # 3. PRODUCAO INTELECTUAL (Todos os subtipos relevantes 2021-2024)
-    # ------------------------------------------------------------------
-    log("3/7 Extraindo Producoes Intelectuais CAPES (Artigos, Livros, Anais, Softwares, Patentes, PTT)...")
-    prod_resources = capes.get_csv_resources(
-        slugs["producao"],
-        exclude_contains=["ARTISTICA"],  # Foco cientifico/tecnologico; remova filtro se quiser artisticas
-    )
-
+    discentes_list: List[dict] = []
+    student_names_by_prog: Dict[str, Set[str]] = defaultdict(set)
     producoes_map: Dict[str, dict] = {}
+    capes_cycle_label = "2021 a 2024"
 
-    def fetch_prod_csv(res: dict) -> List[dict]:
-        rows_out = []
-        for row in capes.stream_csv_filtered(res["url"], "CD_PROGRAMA_IES", target_codes):
-            rows_out.append(row)
-        return rows_out
+    if not capes_online:
+        with open(OUT_JSON, "r", encoding="utf-8") as f:
+            cached = json.load(f)
+        capes_cycle_label = cached.get("meta", {}).get("capes_cycle_label", capes_cycle_label)
+        for p in cached.get("programs", []):
+            if p.get("code") in prog_by_code:
+                prog_by_code[p["code"]].update(p)
+        for d in cached.get("docentes", []):
+            cd = d.get("cd_programa")
+            idp = d.get("id_pessoa")
+            if cd in prog_by_code and idp:
+                docentes_by_prog_person[(cd, idp)] = d
+                person_ies_map[idp] = d.get("ies_polo", "")
+                person_name_map[idp] = d.get("nome", "")
+        for lp in cached.get("linhas_pesquisa", []):
+            projetos_por_linha[(lp["cd_programa"], lp["linha_pesquisa"])] = lp.get("qtd_projetos", 0)
+        discentes_list = cached.get("discentes", [])
+        for sd in discentes_list:
+            student_names_by_prog[sd["cd_programa"]].add(normalize_text(sd.get("nome", "")))
+        for rec in cached.get("producoes", []):
+            if rec.get("fonte") == "CAPES_OFICIAL" and rec.get("capes_id"):
+                producoes_map[rec["capes_id"]] = rec
+        log(f"Cache CAPES carregado: {len(producoes_map)} producoes, {len(docentes_by_prog_person)} docentes, {len(discentes_list)} discentes.")
+    else:
+        # ------------------------------------------------------------------
+        # 2. PROGRAMAS + DOCENTES + PROJETOS (ano mais recente do ciclo)
+        # ------------------------------------------------------------------
+        log("2/7 Extraindo Programas, Docentes e Projetos (Linhas de Pesquisa)...")
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futs = {pool.submit(fetch_prod_csv, r): r["name"] for r in prod_resources}
-        for fut in as_completed(futs):
-            rname = futs[fut]
-            try:
-                rows = fut.result()
-                for row in rows:
-                    pid = (row.get("ID_ADD_PRODUCAO_INTELECTUAL") or "").strip()
-                    cd = (row.get("CD_PROGRAMA_IES") or "").strip()
-                    if not pid or cd not in prog_by_code:
-                        continue
-                    subtipo = (row.get("NM_SUBTIPO_PRODUCAO") or "").strip()
-                    tipo = (row.get("NM_TIPO_PRODUCAO") or "").strip()
-                    lp = (row.get("NM_LINHA_PESQUISA") or "NÃO INFORMADA").strip()
-                    sub_up = subtipo.upper()
-                    producoes_map[pid] = {
-                        "id": f"CAPES-{pid}",
-                        "capes_id": pid,
-                        "ano": int(row.get("AN_BASE") or 0),
-                        "cd_programa": cd,
-                        "programa_short": prog_by_code[cd]["short_name"],
-                        "linha_pesquisa": lp,
-                        "linha_origem": "OFICIAL_CAPES",
-                        "projeto": (row.get("NM_PROJETO") or "").strip(),
-                        "area_concentracao": (row.get("NM_AREA_CONCENTRACAO") or "").strip(),
-                        "tipo": tipo,
-                        "subtipo": subtipo,
-                        "titulo": (row.get("NM_PRODUCAO") or "").strip(),
-                        "veiculo": "",
-                        "issn": "",
-                        "doi": "",
-                        "url": "",
-                        "idioma": "",
-                        "estrato": "NC",
-                        "h_index_veiculo": None,
-                        "citacoes": 0,
-                        "acesso_aberto": False,
-                        "is_software": ("APLICATIVO" in sub_up or "SOFTWARE" in sub_up),
-                        "is_patente": ("PATENTE" in sub_up),
-                        "registro_software": False,
-                        "codigo_registro": "",
-                        "ptt_qualidade": "",
-                        "transf_tecnologica": False,
-                        "glosa": str(row.get("IN_GLOSA") or "0").strip() in ("1", "S", "SIM", "TRUE"),
-                        "vinculo_tcc": str(row.get("IN_PRODUCAO_COM_VINCULO_TCC") or "0").strip() in ("1", "S", "SIM"),
-                        "fonte": "CAPES_OFICIAL",
-                        "autores": [],
-                        "docentes": [],
-                        "docente_ids": [],
-                        "polos_ies": [],
-                        "tem_discente_ou_egresso": False,
-                        "is_docente_foco": False,
-                        "is_linha_foco": False,
-                        "pontos_capes": 0.0,
+        doc_res_all = capes.get_csv_resources(slugs["docentes"])
+        doc_res_latest = latest_year_resource(doc_res_all)
+        proj_res_latest = latest_year_resource(capes.get_csv_resources(slugs["projetos"]))
+
+        capes_cycle_label = prog_res.get("package_title", "[2021 a 2024]").split("]")[0].lstrip("[")
+
+        # Programas
+        for row in capes.stream_csv_filtered(prog_res["url"], "CD_PROGRAMA_IES", target_codes):
+            cd = row["CD_PROGRAMA_IES"].strip()
+            if cd in prog_by_code:
+                prog_by_code[cd].update(
+                    {
+                        "nome_capes": row.get("NM_PROGRAMA_IES") or prog_by_code[cd]["display_name"],
+                        "ies_sede": row.get("SG_ENTIDADE_ENSINO") or prog_by_code[cd].get("ies_sede"),
+                        "area_avaliacao": row.get("NM_AREA_AVALIACAO") or prog_by_code[cd].get("area_avaliacao"),
+                        "nota_capes": row.get("CD_CONCEITO_PROGRAMA") or prog_by_code[cd].get("nota_capes"),
+                        "modalidade": row.get("NM_MODALIDADE_PROGRAMA") or prog_by_code[cd].get("modalidade"),
+                        "grau": row.get("NM_GRAU_PROGRAMA") or "",
+                        "uf": row.get("SG_UF_PROGRAMA") or "",
+                        "an_base_ultima": row.get("AN_BASE") or "2024",
                     }
-                if rows:
-                    log(f"  + {rname}: {len(rows)} registros")
-            except Exception as exc:
-                log(f"  ! Aviso ao ler {rname}: {exc}")
+                )
 
-    log(f"Total producoes CAPES 2021-2024 capturadas: {len(producoes_map)}")
+        # Docentes (quadro mais recente)
+        for row in capes.stream_csv_filtered(doc_res_latest["url"], "CD_PROGRAMA_IES", target_codes):
+            cd = row["CD_PROGRAMA_IES"].strip()
+            idp = (row.get("ID_PESSOA") or "").strip()
+            nm = (row.get("NM_DOCENTE") or "").strip()
+            ies = (row.get("SG_ENTIDADE_ENSINO") or "").strip()
+            if not idp or not nm:
+                continue
+            person_ies_map[idp] = ies
+            person_name_map[idp] = nm
+            key = (cd, idp)
+            docentes_by_prog_person[key] = {
+                "id_pessoa": idp,
+                "cd_programa": cd,
+                "programa_short": prog_by_code[cd]["short_name"],
+                "nome": nm,
+                "ies_polo": ies,
+                "categoria": (row.get("DS_CATEGORIA_DOCENTE") or "").strip(),
+                "regime": (row.get("DS_REGIME_TRABALHO") or "").strip(),
+                "bolsa_pq": (row.get("CD_CAT_BOLSA_PRODUTIVIDADE") or "").strip(),
+                "an_titulacao": (row.get("AN_TITULACAO") or "").strip(),
+                "ies_titulacao": (row.get("SG_IES_TITULACAO") or "").strip(),
+                "is_foco": idp in focus_ids or normalize_text(nm) in focus_names_norm,
+                "orcid": "",
+                "openalex_id": "",
+                "citacoes_openalex": 0,
+                "works_openalex": 0,
+            }
 
-    # ------------------------------------------------------------------
-    # 4. AUTORES (Vinculo Docente, Discente, Egresso, Polo IES)
-    # ------------------------------------------------------------------
-    log("4/7 Extraindo Autores das producoes (Docentes, Discentes, Egressos)...")
-    autor_resources = capes.get_csv_resources(
-        slugs["autor"],
-        exclude_contains=["ARTISTICA"],
-    )
+        log(f"Docentes carregados ({doc_res_latest['name']}): {len(docentes_by_prog_person)} vinculos.")
 
-    def fetch_autor_csv(res: dict) -> List[dict]:
-        return list(capes.stream_csv_filtered(res["url"], "CD_PROGRAMA_IES", target_codes))
+        # Projetos -> Contagem de projetos por Linha de Pesquisa
+        for row in capes.stream_csv_filtered(proj_res_latest["url"], "CD_PROGRAMA_IES", target_codes):
+            cd = row["CD_PROGRAMA_IES"].strip()
+            lp = (row.get("NM_LINHA_PESQUISA") or "NÃO INFORMADA").strip()
+            projetos_por_linha[(cd, lp)] += 1
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futs = {pool.submit(fetch_autor_csv, r): r["name"] for r in autor_resources}
-        done_a = 0
-        for fut in as_completed(futs):
-            rname = futs[fut]
-            done_a += 1
-            try:
-                rows = fut.result()
-                for row in rows:
-                    pid = (row.get("ID_ADD_PRODUCAO_INTELECTUAL") or "").strip()
-                    rec = producoes_map.get(pid)
-                    if not rec:
-                        continue
-                    nm_autor = (row.get("NM_AUTOR") or "").strip()
-                    tp_autor = (row.get("TP_AUTOR") or "").strip().upper()
-                    id_doc = (row.get("ID_PESSOA_DOCENTE") or "").strip()
-                    if nm_autor and nm_autor not in rec["autores"]:
-                        rec["autores"].append(nm_autor)
-                    if tp_autor == "DOCENTE" or id_doc:
-                        if nm_autor and nm_autor not in rec["docentes"]:
-                            rec["docentes"].append(nm_autor)
-                        if id_doc and id_doc not in rec["docente_ids"]:
-                            rec["docente_ids"].append(id_doc)
-                            ies_doc = person_ies_map.get(id_doc)
-                            if ies_doc and ies_doc not in rec["polos_ies"]:
-                                rec["polos_ies"].append(ies_doc)
-                        if id_doc in focus_ids or normalize_text(nm_autor) in focus_names_norm:
-                            rec["is_docente_foco"] = True
-                    if tp_autor in ("DISCENTE", "EGRESSO") or row.get("ID_PESSOA_DISCENTE") or row.get("ID_PESSOA_EGRESSO"):
-                        rec["tem_discente_ou_egresso"] = True
-                if rows:
-                    log(f"  + [{done_a}/{len(autor_resources)}] {rname}: {len(rows)} vinculos de autor")
-            except Exception as exc:
-                log(f"  ! Aviso autor {rname}: {exc}")
+        log(f"Linhas de pesquisa em projetos: {len(projetos_por_linha)}.")
 
-    # ------------------------------------------------------------------
-    # 5. DETALHES BIBLIOGRAFICOS & TECNICOS (ISSN, DOI, Softwares INPI, Patentes)
-    # ------------------------------------------------------------------
-    log("5/7 Extraindo Detalhes Bibliograficos (Periodicos/ISSN/DOI) e Tecnicos (Softwares/Patentes)...")
-    det_bib_res = capes.get_csv_resources(
-        slugs["detalhe_bib"],
-        name_contains=["ARTPE", "LIVRO", "ANAIS"],
-    )
-    det_tec_res = capes.get_csv_resources(
-        slugs["detalhe_tec"],
-        name_contains=["DEAPLI", "PATENTE", "DESTEC", "DPRODU", "REPESQ", "SERVTEC", "DMDI", "OUTRO"],
-    )
+        # Discentes 2021-2024 (Matriculados, Titulados, Tempo de Titulacao, Orientadores)
+        log("2b/7 Extraindo Discentes, Orientacoes e Tempo Medio de Titulacao (CAPES 2021-2024)...")
+        disc_res_all = capes.get_csv_resources(slugs["discentes"])
+        discentes_map: Dict[Tuple[str, str], dict] = {}
 
-    def fetch_det_csv(res: dict) -> Tuple[str, List[dict]]:
-        return res["name"], list(capes.stream_csv_filtered(res["url"], "CD_PROGRAMA_IES", target_codes))
+        def disc_year_key(r: dict) -> str:
+            for y in ("2021", "2022", "2023", "2024", "2025", "2026"):
+                if y in r["name"]:
+                    return y
+            return "0000"
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futs = [pool.submit(fetch_det_csv, r) for r in (det_bib_res + det_tec_res)]
-        for fut in as_completed(futs):
-            try:
-                rname, rows = fut.result()
-                if rows:
-                    log(f"  + Detalhe {rname}: {len(rows)} registros")
-                for row in rows:
-                    pid = (row.get("ID_ADD_PRODUCAO_INTELECTUAL") or "").strip()
-                    rec = producoes_map.get(pid)
-                    if not rec:
-                        continue
-                    # Bibliografico
-                    veiculo = (
-                        row.get("DS_TITULO_PERIODICO")
-                        or row.get("NM_PERIODICO")
-                        or row.get("NM_TITULO")
-                        or row.get("DS_EVENTO")
-                        or row.get("DS_EDITORA")
-                        or row.get("DS_PLATAFORMA")
-                        or row.get("DS_FINALIDADE")
-                        or ""
-                    ).strip()
-                    if veiculo and not rec["veiculo"]:
-                        rec["veiculo"] = veiculo
-                    issn = (row.get("DS_ISSN") or row.get("DS_ISBN_ISSN") or "").strip()
-                    if issn and not rec["issn"]:
-                        rec["issn"] = issn
-                    doi = normalize_doi(row.get("DS_DOI") or row.get("DS_URL_DOI") or "")
-                    if doi and not rec["doi"]:
-                        rec["doi"] = doi
-                    url = (row.get("DS_URL") or "").strip()
-                    if url and not rec["url"]:
-                        rec["url"] = url
-                    idioma = (row.get("DS_IDIOMA") or "").strip()
-                    if idioma and not rec["idioma"]:
-                        rec["idioma"] = idioma
+        for dres in sorted(disc_res_all, key=disc_year_key):
+            for row in capes.stream_csv_filtered(dres["url"], "CD_PROGRAMA_IES", target_codes):
+                cd = (row.get("CD_PROGRAMA_IES") or "").strip()
+                idp = (row.get("ID_PESSOA") or "").strip()
+                nm = (row.get("NM_DISCENTE") or "").strip()
+                if not idp or not nm:
+                    continue
+                student_names_by_prog[cd].add(normalize_text(nm))
+                an_base = int(row.get("AN_BASE") or 0)
+                qt_mes_raw = (row.get("QT_MES_TITULACAO") or "").strip()
+                try:
+                    qt_mes = int(float(qt_mes_raw)) if qt_mes_raw and qt_mes_raw not in ("-", "NA") else None
+                except ValueError:
+                    qt_mes = None
+                orient = (row.get("NM_ORIENTADOR_PRINCIPAL") or "").strip()
+                if orient.upper() in ("NÃO SE APLICA", "NAO SE APLICA", "-"):
+                    orient = ""
+                discentes_map[(cd, idp)] = {
+                    "id_pessoa": idp,
+                    "cd_programa": cd,
+                    "programa_short": prog_by_code[cd]["short_name"],
+                    "nome": nm,
+                    "ies_polo": (row.get("SG_ENTIDADE_ENSINO") or "").strip(),
+                    "grau": (row.get("DS_GRAU_ACADEMICO_DISCENTE") or "").strip(),
+                    "situacao": (row.get("NM_SITUACAO_DISCENTE") or "").strip(),
+                    "ano_ultimo_registro": an_base,
+                    "dt_matricula": (row.get("DT_MATRICULA_DISCENTE") or "")[:9],
+                    "dt_situacao": (row.get("DT_SITUACAO_DISCENTE") or "")[:9],
+                    "meses_titulacao": qt_mes,
+                    "orientador": orient,
+                    "titulo_tese": (row.get("NM_TESE_DISSERTACAO") or "").strip()
+                    if (row.get("NM_TESE_DISSERTACAO") or "").strip().upper() not in ("NÃO SE APLICA", "NAO SE APLICA", "-")
+                    else "",
+                }
 
-                    # Tecnico / Software (DEAPLI) / Patente
-                    reg_flag = (row.get("IN_REGISTRO_DEPOSITO") or "").strip().upper()
-                    raw_cod_reg = (
-                        row.get("DS_CODIGO_REGISTRO")
-                        or row.get("NR_REG_DIREITO_AUTORAL")
-                        or row.get("NR_DEPOSITO")
-                        or row.get("DS_NUMERO_DEPOSITO")
-                        or ""
-                    ).strip()
-                    cod_reg = "" if raw_cod_reg.upper() in ("", "-", "--", "NI", "N/A", "NA", "NÃO INFORMADO", "NAO INFORMADO", "SEM REGISTRO") else raw_cod_reg
-                    if reg_flag in ("1", "S", "SIM", "TRUE") or cod_reg:
-                        rec["registro_software"] = True
-                    if cod_reg:
-                        rec["codigo_registro"] = cod_reg
-                    qual_parts = [
-                        p
-                        for p in [
-                            row.get("DS_INOVACAO"),
-                            row.get("DS_COMPLEXIDADE"),
-                            row.get("DS_IMPACTO_NIVEL"),
-                            row.get("DS_ESTAGIO_TECNOLOGIA"),
+        discentes_list = sorted(
+            discentes_map.values(),
+            key=lambda x: ((x["ies_polo"] or "") != inst_focus_sigla, -x["ano_ultimo_registro"], x["nome"]),
+        )
+        log(f"Discentes unicos (2021-2024): {len(discentes_list)} | Polo {inst_focus_sigla}: {sum(1 for d in discentes_list if d['ies_polo'] == inst_focus_sigla)}")
+
+        # ------------------------------------------------------------------
+        # 3. PRODUCAO INTELECTUAL (Todos os subtipos relevantes 2021-2024)
+        # ------------------------------------------------------------------
+        log("3/7 Extraindo Producoes Intelectuais CAPES (Artigos, Livros, Anais, Softwares, Patentes, PTT)...")
+        prod_resources = capes.get_csv_resources(
+            slugs["producao"],
+            exclude_contains=["ARTISTICA"],
+        )
+
+        def fetch_prod_csv(res: dict) -> List[dict]:
+            rows_out = []
+            for row in capes.stream_csv_filtered(res["url"], "CD_PROGRAMA_IES", target_codes):
+                rows_out.append(row)
+            return rows_out
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {pool.submit(fetch_prod_csv, r): r["name"] for r in prod_resources}
+            for fut in as_completed(futs):
+                rname = futs[fut]
+                try:
+                    rows = fut.result()
+                    for row in rows:
+                        pid = (row.get("ID_ADD_PRODUCAO_INTELECTUAL") or "").strip()
+                        cd = (row.get("CD_PROGRAMA_IES") or "").strip()
+                        if not pid or cd not in prog_by_code:
+                            continue
+                        subtipo = (row.get("NM_SUBTIPO_PRODUCAO") or "").strip()
+                        tipo = (row.get("NM_TIPO_PRODUCAO") or "").strip()
+                        lp = (row.get("NM_LINHA_PESQUISA") or "NÃO INFORMADA").strip()
+                        sub_up = subtipo.upper()
+                        producoes_map[pid] = {
+                            "id": f"CAPES-{pid}",
+                            "capes_id": pid,
+                            "ano": int(row.get("AN_BASE") or 0),
+                            "cd_programa": cd,
+                            "programa_short": prog_by_code[cd]["short_name"],
+                            "linha_pesquisa": lp,
+                            "linha_origem": "OFICIAL_CAPES",
+                            "projeto": (row.get("NM_PROJETO") or "").strip(),
+                            "area_concentracao": (row.get("NM_AREA_CONCENTRACAO") or "").strip(),
+                            "tipo": tipo,
+                            "subtipo": subtipo,
+                            "titulo": (row.get("NM_PRODUCAO") or "").strip(),
+                            "veiculo": "",
+                            "issn": "",
+                            "doi": "",
+                            "url": "",
+                            "idioma": "",
+                            "estrato": "NC",
+                            "h_index_veiculo": None,
+                            "citacoes": 0,
+                            "acesso_aberto": False,
+                            "is_software": ("APLICATIVO" in sub_up or "SOFTWARE" in sub_up),
+                            "is_patente": ("PATENTE" in sub_up),
+                            "registro_software": False,
+                            "codigo_registro": "",
+                            "ptt_qualidade": "",
+                            "transf_tecnologica": False,
+                            "glosa": str(row.get("IN_GLOSA") or "0").strip() in ("1", "S", "SIM", "TRUE"),
+                            "vinculo_tcc": str(row.get("IN_PRODUCAO_COM_VINCULO_TCC") or "0").strip() in ("1", "S", "SIM"),
+                            "fonte": "CAPES_OFICIAL",
+                            "autores": [],
+                            "docentes": [],
+                            "docente_ids": [],
+                            "polos_ies": [],
+                            "tem_discente_ou_egresso": False,
+                            "is_docente_foco": False,
+                            "is_linha_foco": False,
+                            "pontos_capes": 0.0,
+                        }
+                    if rows:
+                        log(f"  + {rname}: {len(rows)} registros")
+                except Exception as exc:
+                    log(f"  ! Aviso ao ler {rname}: {exc}")
+
+        log(f"Total producoes CAPES 2021-2024 capturadas: {len(producoes_map)}")
+
+        # ------------------------------------------------------------------
+        # 4. AUTORES (Vinculo Docente, Discente, Egresso, Polo IES)
+        # ------------------------------------------------------------------
+        log("4/7 Extraindo Autores das producoes (Docentes, Discentes, Egressos)...")
+        autor_resources = capes.get_csv_resources(
+            slugs["autor"],
+            exclude_contains=["ARTISTICA"],
+        )
+
+        def fetch_autor_csv(res: dict) -> List[dict]:
+            return list(capes.stream_csv_filtered(res["url"], "CD_PROGRAMA_IES", target_codes))
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {pool.submit(fetch_autor_csv, r): r["name"] for r in autor_resources}
+            done_a = 0
+            for fut in as_completed(futs):
+                rname = futs[fut]
+                done_a += 1
+                try:
+                    rows = fut.result()
+                    for row in rows:
+                        pid = (row.get("ID_ADD_PRODUCAO_INTELECTUAL") or "").strip()
+                        rec = producoes_map.get(pid)
+                        if not rec:
+                            continue
+                        nm_autor = (row.get("NM_AUTOR") or "").strip()
+                        tp_autor = (row.get("TP_AUTOR") or "").strip().upper()
+                        id_doc = (row.get("ID_PESSOA_DOCENTE") or "").strip()
+                        if nm_autor and nm_autor not in rec["autores"]:
+                            rec["autores"].append(nm_autor)
+                        if tp_autor == "DOCENTE" or id_doc:
+                            if nm_autor and nm_autor not in rec["docentes"]:
+                                rec["docentes"].append(nm_autor)
+                            if id_doc and id_doc not in rec["docente_ids"]:
+                                rec["docente_ids"].append(id_doc)
+                                ies_doc = person_ies_map.get(id_doc)
+                                if ies_doc and ies_doc not in rec["polos_ies"]:
+                                    rec["polos_ies"].append(ies_doc)
+                            if id_doc in focus_ids or normalize_text(nm_autor) in focus_names_norm:
+                                rec["is_docente_foco"] = True
+                        if tp_autor in ("DISCENTE", "EGRESSO") or row.get("ID_PESSOA_DISCENTE") or row.get("ID_PESSOA_EGRESSO"):
+                            rec["tem_discente_ou_egresso"] = True
+                    if rows:
+                        log(f"  + [{done_a}/{len(autor_resources)}] {rname}: {len(rows)} vinculos de autor")
+                except Exception as exc:
+                    log(f"  ! Aviso autor {rname}: {exc}")
+
+        # ------------------------------------------------------------------
+        # 5. DETALHES BIBLIOGRAFICOS & TECNICOS (ISSN, DOI, Softwares INPI, Patentes)
+        # ------------------------------------------------------------------
+        log("5/7 Extraindo Detalhes Bibliograficos (Periodicos/ISSN/DOI) e Tecnicos (Softwares/Patentes)...")
+        det_bib_res = capes.get_csv_resources(
+            slugs["detalhe_bib"],
+            name_contains=["ARTPE", "LIVRO", "ANAIS"],
+        )
+        det_tec_res = capes.get_csv_resources(
+            slugs["detalhe_tec"],
+            name_contains=["DEAPLI", "PATENTE", "DESTEC", "DPRODU", "REPESQ", "SERVTEC", "DMDI", "OUTRO"],
+        )
+
+        def fetch_det_csv(res: dict) -> Tuple[str, List[dict]]:
+            return res["name"], list(capes.stream_csv_filtered(res["url"], "CD_PROGRAMA_IES", target_codes))
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(fetch_det_csv, r) for r in (det_bib_res + det_tec_res)]
+            for fut in as_completed(futs):
+                try:
+                    rname, rows = fut.result()
+                    if rows:
+                        log(f"  + Detalhe {rname}: {len(rows)} registros")
+                    for row in rows:
+                        pid = (row.get("ID_ADD_PRODUCAO_INTELECTUAL") or "").strip()
+                        rec = producoes_map.get(pid)
+                        if not rec:
+                            continue
+                        veiculo = (
+                            row.get("DS_TITULO_PERIODICO")
+                            or row.get("NM_PERIODICO")
+                            or row.get("NM_TITULO")
+                            or row.get("DS_EVENTO")
+                            or row.get("DS_EDITORA")
+                            or row.get("DS_PLATAFORMA")
+                            or row.get("DS_FINALIDADE")
+                            or ""
+                        ).strip()
+                        if veiculo and not rec["veiculo"]:
+                            rec["veiculo"] = veiculo
+                        issn = (row.get("DS_ISSN") or row.get("DS_ISBN_ISSN") or "").strip()
+                        if issn and not rec["issn"]:
+                            rec["issn"] = issn
+                        doi = normalize_doi(row.get("DS_DOI") or row.get("DS_URL_DOI") or "")
+                        if doi and not rec["doi"]:
+                            rec["doi"] = doi
+                        url = (row.get("DS_URL") or "").strip()
+                        if url and not rec["url"]:
+                            rec["url"] = url
+                        idioma = (row.get("DS_IDIOMA") or "").strip()
+                        if idioma and not rec["idioma"]:
+                            rec["idioma"] = idioma
+
+                        reg_flag = (row.get("IN_REGISTRO_DEPOSITO") or "").strip().upper()
+                        raw_cod_reg = (
+                            row.get("DS_CODIGO_REGISTRO")
+                            or row.get("NR_REG_DIREITO_AUTORAL")
+                            or row.get("NR_DEPOSITO")
+                            or row.get("DS_NUMERO_DEPOSITO")
+                            or ""
+                        ).strip()
+                        cod_reg = "" if raw_cod_reg.upper() in ("", "-", "--", "NI", "N/A", "NA", "NÃO INFORMADO", "NAO INFORMADO", "SEM REGISTRO") else raw_cod_reg
+                        if reg_flag in ("1", "S", "SIM", "TRUE") or cod_reg:
+                            rec["registro_software"] = True
+                        if cod_reg:
+                            rec["codigo_registro"] = cod_reg
+                        qual_parts = [
+                            p
+                            for p in [
+                                row.get("DS_INOVACAO"),
+                                row.get("DS_COMPLEXIDADE"),
+                                row.get("DS_IMPACTO_NIVEL"),
+                                row.get("DS_ESTAGIO_TECNOLOGIA"),
+                            ]
+                            if p and p.strip()
                         ]
-                        if p and p.strip()
-                    ]
-                    if qual_parts:
-                        rec["ptt_qualidade"] = " | ".join(qual_parts)
-                    if (row.get("IN_TRANSF_TEC_CONHECIMENTO") or "").strip().upper() in ("1", "S", "SIM"):
-                        rec["transf_tecnologica"] = True
-            except Exception as exc:
-                log(f"  ! Aviso detalhe: {exc}")
+                        if qual_parts:
+                            rec["ptt_qualidade"] = " | ".join(qual_parts)
+                        if (row.get("IN_TRANSF_TEC_CONHECIMENTO") or "").strip().upper() in ("1", "S", "SIM"):
+                            rec["transf_tecnologica"] = True
+                except Exception as exc:
+                    log(f"  ! Aviso detalhe: {exc}")
 
     # ------------------------------------------------------------------
     # IDENTIFICACAO AUTOMATICA DAS LINHAS DE PESQUISA DOS DOCENTES FOCO
@@ -536,6 +620,10 @@ def main() -> None:
 
                 is_lf = inferred_lp in focus_lines_by_prog.get(cd, set())
                 oa_id_short = (w.get("id") or "").replace("https://openalex.org/", "")
+                has_student_coauthor = any(
+                    normalize_text(au) in student_names_by_prog.get(cd, set())
+                    for au in authors_list
+                )
 
                 rec = {
                     "id": f"OA-{cd}-{oa_id_short}",
@@ -572,7 +660,7 @@ def main() -> None:
                     "docentes": [pinfo["nome"]],
                     "docente_ids": [idp],
                     "polos_ies": [pinfo["ies_polo"] or inst_focus_sigla],
-                    "tem_discente_ou_egresso": False,
+                    "tem_discente_ou_egresso": has_student_coauthor,
                     "is_docente_foco": pinfo["is_foco"],
                     "is_linha_foco": is_lf,
                     "pontos_capes": 0.0,
@@ -614,7 +702,10 @@ def main() -> None:
                 if not rec["veiculo"] and m.get("source_name"):
                     rec["veiculo"] = m["source_name"]
 
-    # Opcional: Integrar XMLs da RPI/INPI se houver arquivos em data_inpi/
+    # Crawler automatico semanal RPI/INPI + leitura da pasta data_inpi/
+    inpi_fetched = fetch_latest_inpi_rpi_xmls(INPI_DIR, max_editions=6)
+    if inpi_fetched:
+        log(f"Novos XMLs baixados da RPI/INPI (Secao VII): {inpi_fetched}")
     inpi_records = parse_inpi_rpi_xml_folder(
         INPI_DIR,
         institution_terms=cfg.get("institution_focus", {}).get("inpi_terms", ["UFT"]),
@@ -791,12 +882,14 @@ def main() -> None:
                 "softwares": sum(1 for r in all_productions if r["is_software"]),
                 "patentes": sum(1 for r in all_productions if r["is_patente"]),
                 "docentes": len(docentes_list),
+                "discentes": len(discentes_list),
                 "linhas": len(linhas_list),
             },
         },
         "programs": list(prog_by_code.values()),
         "linhas_pesquisa": linhas_list,
         "docentes": docentes_list,
+        "discentes": discentes_list,
         "producoes": all_productions,
     }
 

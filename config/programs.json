@@ -57,7 +57,7 @@
     "realtime_years": [2025, 2026],
     "enrich_all_uft_docentes": true,
     "enrich_journal_issns": true,
-    "max_issns_per_run": 250
+    "max_issns_per_run": 2500
   },
   "capes_weights": {
     "A1": 100.0,

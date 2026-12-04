@@ -77,7 +77,7 @@ export function exportFilteredCsv(records, filenamePrefix = "hm_scibi_relatorio"
   URL.revokeObjectURL(url);
 }
 
-export function exportFilteredExcel({ records, linhasResumo, docentesResumo, activeFiltersLabel, meta }) {
+export function exportFilteredExcel({ records, linhasResumo, docentesResumo, discentesResumo = [], activeFiltersLabel, meta }) {
   if (typeof window.XLSX === "undefined") {
     alert("Biblioteca Excel (SheetJS) ainda carregando. Tente novamente em instantes ou use Exportar CSV.");
     return;
@@ -149,6 +149,24 @@ export function exportFilteredExcel({ records, linhasResumo, docentesResumo, act
   const wsDoc = XLSX.utils.json_to_sheet(docData.length ? docData : [{ Info: "Sem docentes no recorte" }]);
   wsDoc["!cols"] = [{ wch: 36 }, { wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 10 }, { wch: 11 }, { wch: 10 }, { wch: 11 }, { wch: 14 }, { wch: 18 }];
   XLSX.utils.book_append_sheet(wb, wsDoc, "Ranking_Docentes");
+
+  // Aba 3b: Discentes e Orientacoes
+  if (discentesResumo.length) {
+    const discData = discentesResumo.map((d) => ({
+      Discente: d.nome,
+      Programa: d.programa_short,
+      "IES / Polo": d.ies_polo,
+      Grau: d.grau,
+      Situacao: d.situacao,
+      "Ultimo Ano": d.ano_ultimo_registro,
+      "Meses Titulacao": d.meses_titulacao ?? "",
+      Orientador: d.orientador || "",
+      "Tese / Dissertacao": d.titulo_tese || "",
+    }));
+    const wsDisc = XLSX.utils.json_to_sheet(discData);
+    wsDisc["!cols"] = [{ wch: 36 }, { wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 16 }, { wch: 12 }, { wch: 16 }, { wch: 34 }, { wch: 50 }];
+    XLSX.utils.book_append_sheet(wb, wsDisc, "Discentes_Orientacoes");
+  }
 
   // Aba 4: Softwares e Patentes
   const pttData = records
